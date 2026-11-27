@@ -42,6 +42,66 @@ Routine supervision does not require attachment: `bin/fm-peek.sh <id>` captures 
 
 Verify setup by spawning a small task and confirming its `fm-<id>` window appears in the selected session.
 
+## Pane layout (captain-workers)
+
+By default each crew task is a window.
+The `captain-workers` layout makes each ship or scout task a pane instead, which a `tmux -CC` client such as WezTerm or iTerm2 shows as native splits in one tab.
+[`configuration.md`](configuration.md#tmux-layout-configtmux-layout) owns the config values.
+It needs tmux 3.1 or later and a primary harness running inside a tmux pane.
+
+Enable it in the primary home before starting more work:
+
+```sh
+echo captain-workers > config/tmux-layout
+```
+
+### Arrangement
+
+The launching mate keeps the left side of its window.
+The first worker splits that pane left and right.
+Each later worker splits the bottom worker top and bottom, and the worker panes are then given equal heights.
+New panes never take focus.
+A secondmate always starts in its own window, and its own workers split inside that window.
+Firstmate resizes only worker pane heights, so it never moves the mate or rearranges panes you opened yourself.
+
+When teardown closes a worker, the remaining workers are given equal heights.
+When you close a worker pane by hand, tmux hands its space to a neighbor, and heights even out at the next worker spawn or teardown.
+A worker whose agent exits or crashes keeps its pane, and a relaunch reuses that pane.
+After the last worker closes, the mate has the whole window again.
+
+### Identity
+
+The task's recorded handle stays `<session>:fm-<id>`.
+The pane carries the tmux pane option `@fm_endpoint=fm-<id>`, and every tmux operation resolves the handle to that pane's current `%N` id.
+The tag is authoritative and the recorded `tmux_pane_id=` is diagnostic, because tmux reuses pane ids after a server restart.
+A handle with neither a tagged pane nor an exactly named window is refused, because tmux would otherwise match a longer window name or answer from the active pane.
+Two panes with the same tag make the endpoint ambiguous, and every operation on it refuses.
+`bin/fm-tmux-lib.sh` owns this resolution, and `bin/backends/tmux.sh` owns pane creation and close.
+
+List the live arrangement with:
+
+```sh
+tmux list-panes -F '#{pane_id} #{@fm_endpoint} #{pane_left},#{pane_top} #{pane_width}x#{pane_height}'
+```
+
+### Limits
+
+- A spawn is refused when it would leave any worker pane under 5 rows, and no window is created instead.
+- A spawn is refused when the launching pane is gone, is itself a worker pane, or is outside the session that firstmate started in.
+- A worker pane moved to another session reads as missing.
+- Narrow or short panes truncate harness screens, which can leave busy, composer, or trust-dialog reads unproven, including a mate's read of a secondmate pane that has been split.
+- A remote secondmate's panes are visible only to a client attached to that host's tmux server.
+- Automated tests cover tmux geometry and targeting, not how a `tmux -CC` client draws them.
+
+### Manual check
+
+1. Enable the layout and start the primary harness inside the terminal's `tmux -CC` session.
+2. Dispatch three workers and confirm one tab, with the mate on the left at full height and three stacked panes on the right.
+3. Steer the second worker and confirm that only its pane receives the message.
+4. Tear down that worker, close another pane by hand, and confirm the mate's pane is unaffected.
+5. Start a secondmate and confirm that it opens a new tab and that its workers split to its right.
+6. Remove `config/tmux-layout`, dispatch a worker, and confirm that it opens a new tab.
+
 ## Current behavior and safety
 
 ### Agent liveness probe
@@ -112,6 +172,7 @@ Without that baseline, an `unknown` verdict is preserved untouched, so a busy-lo
 
 ```sh
 tests/fm-backend-tmux-smoke.test.sh
+tests/fm-tmux-layout.test.sh
 tests/fm-tmux-agent-liveness.test.sh
 tests/fm-harness-liveness-drift-live-e2e.test.sh
 tests/fm-composer-ghost.test.sh

@@ -55,6 +55,92 @@ _FM_TMUX_LIB_DIR=${BASH_SOURCE[0]%/*}
 unset _FM_TMUX_LIB_DIR
 
 
+# --- endpoint resolution ----------------------------------------------------
+#
+# A task's recorded tmux handle is `session:fm-<id>` in every layout. In the
+# default `windows` layout that names a window. In the `captain-workers` layout
+# it names a pane carrying the pane option `@fm_endpoint=fm-<id>`, and this
+# resolver is the one owner of mapping the handle to that pane's stable `%N` id.
+# The tag, not a recorded pane id, is the identity: tmux reuses pane ids after a
+# server restart, and a new pane carries no tag.
+#
+# Raw tmux targeting of a handle that names nothing is unsafe: tmux
+# prefix-matches window names (`fm-1` reaches `fm-10`), and `display-message`
+# answers from the active pane. So a handle with neither a tagged pane nor an
+# exactly named window is refused rather than passed through.
+#
+# Prints the target to use and returns:
+#   0 - a tagged pane's id, or the unchanged input (not a task handle, an
+#       exactly named window, or a read that carried nothing to judge by);
+#   1 - the inventory was read and the handle names nothing;
+#   2 - the inventory could not be read, which proves nothing;
+#   3 - more than one pane carries the handle's tag.
+fm_tmux_resolve_target() {  # <target>
+  local target=$1 session selector rows status=0
+  local pane tag row_session window found='' seen=0 named=0
+  case "$target" in
+    *:*:*) printf '%s' "$target"; return 0 ;;
+    *:fm-*|*:=fm-*) ;;
+    *) printf '%s' "$target"; return 0 ;;
+  esac
+  session=${target%%:*}
+  selector=${target#*:}
+  session=${session#=}
+  selector=${selector#=}
+  rows=$(LC_ALL=C tmux list-panes -a \
+    -F '#{pane_id}|#{@fm_endpoint}|#{session_name}|#{window_name}' 2>&1) || status=$?
+  if [ "$status" -ne 0 ]; then
+    case "$rows" in
+      ''|*"no server running on "*|*"error connecting to "*" (No such file or directory)"|*"error connecting to "*" (Connection refused)")
+        printf '%s' "$target"
+        return 0
+        ;;
+    esac
+    return 2
+  fi
+  while IFS='|' read -r pane tag row_session window; do
+    case "$pane" in %[0-9]*) ;; *) continue ;; esac
+    [ -n "$window" ] || continue
+    seen=1
+    [ "$row_session" = "$session" ] || continue
+    if [ "$tag" = "$selector" ]; then
+      [ -z "$found" ] || [ "$found" = "$pane" ] || return 3
+      found=$pane
+    fi
+    [ "$window" != "$selector" ] || named=1
+    # `fm-<id>.<pane-index>` addresses a pane of an exactly named window.
+    case "$selector" in
+      "$window".*[!0-9]*) ;;
+      "$window".[0-9]*) named=1 ;;
+    esac
+  done <<EOF
+$rows
+EOF
+  if [ -n "$found" ]; then
+    printf '%s' "$found"
+    return 0
+  fi
+  if [ "$named" -eq 1 ] || [ "$seen" -eq 0 ]; then
+    printf '%s' "$target"
+    return 0
+  fi
+  return 1
+}
+
+# fm_tmux_target: the resolver for an operation about to read or type. Any
+# unresolved handle fails with a reason on stderr, so nothing reaches tmux.
+fm_tmux_target() {  # <target>
+  local resolved status=0
+  resolved=$(fm_tmux_resolve_target "$1") || status=$?
+  case "$status" in
+    0) printf '%s' "$resolved"; return 0 ;;
+    1) echo "can't find window: ${1#*:}" >&2 ;;
+    3) echo "error: more than one tmux pane is tagged for $1" >&2 ;;
+    *) echo "error: tmux panes could not be read while resolving $1" >&2 ;;
+  esac
+  return 1
+}
+
 # fm_tmux_strip_ghost: thin adapter over the shared, fleet-wide ghost extractor
 # fm_composer_strip_ghost (bin/fm-composer-lib.sh). It drops de-emphasised
 # ghost/placeholder runs - dim/faint (SGR 2, claude's/codex's/cursor's ghost) AND a
@@ -118,7 +204,8 @@ fm_tmux_composer_caps() {
 # polytoken, commandcode, or hermes; exits 1 when the pane is not a live
 # shape owner.
 fm_tmux_composer_identity() {  # <target>
-  local target=$1 tty pid pgid tpgid comm args owner='' status
+  local target tty pid pgid tpgid comm args owner='' status
+  target=$(fm_tmux_target "$1" 2>/dev/null) || return 1
   tty=$(tmux display-message -p -t "$target" '#{pane_tty}' 2>/dev/null) || tty=
   case "$tty" in
     /dev/*)
@@ -169,7 +256,8 @@ EOF
 # `unknown` (the Command Code check below), or the pane shows a `❯` prompt
 # that may be Hermes's; any other definite read pays no process probe.
 fm_tmux_composer_state() {  # <target> -> empty|pending|pending-unproven|unknown
-  local target=$1 cy pane verdict identity
+  local target cy pane verdict identity
+  target=$(fm_tmux_target "$1" 2>/dev/null) || { printf 'unknown'; return 0; }
   cy=$(fm_tmux_composer_cursor_row "$target") || { printf 'unknown'; return 0; }
   case "$cy" in ''|*[!0-9]*) printf 'unknown'; return 0 ;; esac
   pane=$(fm_tmux_composer_capture "$target") || { printf 'unknown'; return 0; }
@@ -274,7 +362,8 @@ fm_pane_input_pending() {  # <target>
 # fm_pane_is_busy: 0 if the pane's last few non-blank lines show a busy footer
 # (an agent mid-turn). Scans a 40-line tail like fm-watch.sh.
 fm_pane_busy_state() {  # <target> [harness] -> busy|idle|unknown
-  local win=$1 harness=${2:-} tail40 visible
+  local win harness=${2:-} tail40 visible
+  win=$(fm_tmux_target "$1" 2>/dev/null) || { printf 'unknown'; return 0; }
   tail40=$(tmux capture-pane -p -t "$win" -S -40 2>/dev/null) \
     || { printf 'unknown'; return 0; }
   visible=$(printf '%s' "$tail40" | grep -v '^[[:space:]]*$' | tail -12)
@@ -372,7 +461,8 @@ fm_tmux_submit_busy_harness() {  # <target>
 }
 
 fm_tmux_submit_core() {  # <target> <text> <retries> <enter-sleep> <settle>
-  local target=$1 text=$2 retries=$3 sleep_s=$4 settle=$5 baseline_idle='' baseline_state err busy_harness
+  local target text=$2 retries=$3 sleep_s=$4 settle=$5 baseline_idle='' baseline_state err busy_harness
+  target=$(fm_tmux_target "$1") || { printf 'send-failed'; return 0; }
   # The turn-started baseline must predate our own typing: a pane already
   # busy before the text lands can turn "busy" for reasons unrelated to our
   # Enter, so only a clean idle-to-busy transition may confirm a submit.

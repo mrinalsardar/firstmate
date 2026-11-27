@@ -142,6 +142,46 @@ Pi's `/supervision-model` command pins a cheaper model and a shallower reasoning
 > alright merge it
 ```
 
+### Captain-workers pane layout (tmux)
+
+By default, each crewmate gets its own tmux window.
+The optional `captain-workers` layout keeps the first mate on the left of its window and stacks ship and scout workers as panes on the right.
+A client in tmux control mode (`tmux -CC`), such as WezTerm or iTerm2, can show tmux panes as native splits.
+
+#### Prerequisites
+
+- The tmux runtime backend; other backends ignore this setting.
+- tmux 3.1 or later.
+- A first mate that runs inside a tmux pane.
+
+#### Use it
+
+1. In the first mate's home, enable the layout:
+
+   ```sh
+   echo captain-workers > config/tmux-layout
+   ```
+
+2. Start your harness inside tmux, or inside `tmux -CC`.
+3. If secondmates are already running, run `bin/fm-config-push.sh` to send them the setting.
+4. Ask for work as usual.
+
+Secondmates inherit the setting.
+Each secondmate still gets its own window, and its workers split inside that window.
+To go back to one window per worker, remove `config/tmux-layout` from the primary home.
+A change applies only to workers started afterwards.
+
+#### Limitations
+
+- A new worker is refused when it would leave any worker pane under 5 rows, and no window is opened instead.
+- Small panes can stop Firstmate from reliably reading a worker's screen.
+- After you close a worker pane by hand, pane heights even out only at the next worker start or cleanup.
+- A worker pane moved to another tmux session reads as missing.
+- A remote secondmate's panes are visible only from that host's tmux server.
+- Automated tests do not cover how a `tmux -CC` client draws the panes.
+
+[The tmux backend guide](docs/tmux-backend.md#pane-layout-captain-workers) covers the full layout behavior, safety rules, and a manual check.
+
 ### More backends
 
 Setup guides for tmux (the default) and every other supported backend (herdr, zellij, Orca, cmux, Paseo, Rex, T3 Code, tern, hc) are linked in [Documentation](#documentation) below.

@@ -147,6 +147,12 @@
 #   blocked backend contract. Default tmux spawns do not write backend= to meta;
 #   absent backend= means tmux. Orca, cmux, paseo, tern, and hc do not support
 #   --secondmate spawns.
+#   config/tmux-layout=captain-workers (docs/configuration.md "tmux layout")
+#   makes a tmux crewmate or scout a pane beside the launching pane instead of a
+#   window, and adds tmux_layout=, tmux_window_id=, and tmux_pane_id= to meta;
+#   window= is unchanged. A --secondmate launch is always a window. That layout
+#   requires TMUX_PANE, and a spawn that fails before its launch is delivered
+#   closes the pane it opened.
 #   A rex crewmate or scout opens one tab in the Rex session the launching
 #   firstmate runs in when it runs directly inside Rex, otherwise in its home's
 #   own Rex session; a --secondmate launch opens its tab in that secondmate
@@ -1729,6 +1735,9 @@ SPAWN_LANE_ADMISSION_LOCK_HELD=0
 SPAWN_TREEHOUSE_ROOT=
 SPAWN_SLOT_CLAIMED=0
 SPAWN_FRESH_ENDPOINT_OPENED=0
+# Set only when this spawn opened a captain-workers tmux worker pane.
+SPAWN_FRESH_TMUX_PANE=
+TMUX_LAYOUT=windows
 SPAWN_FRESH_WIRING_PENDING=0
 SPAWN_TASK_TMP_CREATED=0
 RELAUNCH_REPLACEMENT_PENDING=0
@@ -1934,6 +1943,18 @@ spawn_abort_cleanup() {
   if [ "$SPAWN_META_LOCK_HELD" = 1 ]; then
     SPAWN_META_LOCK_HELD=0
     fm_lock_release "$SPAWN_META_LOCK" || true
+  fi
+  # A worker pane shares the captain's window, so a failed spawn that never
+  # launched and left no record closes it rather than leaving it in the layout.
+  if [ "$status" -ne 0 ] && [ -n "$SPAWN_FRESH_TMUX_PANE" ] && [ "$SPAWN_LAUNCH_SENT" = 0 ] &&
+    [ "$SPAWN_FRESH_ENDPOINT_OPENED" = 1 ] &&
+    [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
+    SPAWN_FRESH_ENDPOINT_OPENED=0
+    if fm_backend_kill tmux "$T"; then
+      SPAWN_ENDPOINT_CLOSED=1
+    else
+      echo "warning: could not close worker pane $SPAWN_FRESH_TMUX_PANE after the failed spawn of $ID; close it by hand so its slot returns to the pool" >&2
+    fi
   fi
   # A fresh polytoken spawn that fails and leaves no record must leave the pool
   # as it found it. Before its launch is delivered, the endpoint it opened holds nothing but
@@ -2425,6 +2446,15 @@ if [ "$RELAUNCH" -eq 0 ]; then
   fm_backend_runtime_check "$BACKEND" || exit 1
   if [ "$BACKEND" = rex ]; then
     fm_backend_rex_local_server_ensure || exit 1
+  fi
+  if [ "$BACKEND" = tmux ]; then
+    TMUX_LAYOUT=$(fm_backend_tmux_layout "$CONFIG") || exit 1
+    # A second mate is itself a captain for its own workers, so it keeps a window.
+    [ "$KIND" != secondmate ] || TMUX_LAYOUT=windows
+    if [ "$TMUX_LAYOUT" = captain-workers ] && { [ -z "${TMUX:-}" ] || [ -z "${TMUX_PANE:-}" ]; }; then
+      echo "error: config/tmux-layout=captain-workers needs firstmate to run inside a tmux pane; start it in tmux, or set the layout to windows" >&2
+      exit 1
+    fi
   fi
   if [ "$BACKEND" = orca ]; then
     ORCA_LAUNCH_ENV_ENABLED=$(fm_config_source_present "$CONFIG/launch-env-tmux-session") || exit 1
@@ -5128,7 +5158,15 @@ else
     # treehouse cd's into the worktree. WT_TARGET carries that stable id for the
     # rename-critical worktree-detection steps below; the persisted window= handle
     # stays $T (the name form), which is safe now that rename is disabled.
-    WID=$(fm_backend_tmux_create_task "$SES" "$W" "$PROJ_ABS") || exit 1
+    if [ "$TMUX_LAYOUT" = captain-workers ]; then
+      # The pane id is the stable worktree-detection target. $T stays the task's
+      # logical handle, which the adapter resolves through the pane's tag.
+      WID=$(fm_backend_tmux_create_pane "$SES" "$W" "$PROJ_ABS" "$TMUX_PANE") || exit 1
+      SPAWN_FRESH_TMUX_PANE=$WID
+      SPAWN_FRESH_ENDPOINT_OPENED=1
+    else
+      WID=$(fm_backend_tmux_create_task "$SES" "$W" "$PROJ_ABS") || exit 1
+    fi
     WT_TARGET="$WID"
     ;;
   herdr)
@@ -7336,6 +7374,21 @@ else
   fi
 fi
 
+# A captain-workers task records its pane beside the unchanged window= handle.
+# Read from the live tag, so a relaunch into an adopted pane records it too.
+META_TMUX_PANE=
+META_TMUX_WINDOW=
+if [ "$BACKEND" = tmux ]; then
+  META_TMUX_PANE=$(fm_tmux_resolve_target "$T") || META_TMUX_PANE=
+  case "$META_TMUX_PANE" in
+    %*) META_TMUX_WINDOW=$(tmux display-message -p -t "$META_TMUX_PANE" '#{window_id}' 2>/dev/null) || META_TMUX_WINDOW= ;;
+    *) META_TMUX_PANE= ;;
+  esac
+  if [ -n "$SPAWN_FRESH_TMUX_PANE" ] && { [ "$META_TMUX_PANE" != "$SPAWN_FRESH_TMUX_PANE" ] || [ -z "$META_TMUX_WINDOW" ]; }; then
+    echo "error: worker pane $SPAWN_FRESH_TMUX_PANE for $ID disappeared before its record was written; $(spawn_endpoint_hint)" >&2
+    exit 1
+  fi
+fi
 META_WINDOW=$T
 [ "$BACKEND" = orca ] && META_WINDOW=$W
 [ "$BACKEND" = t3code ] && META_WINDOW=$W
@@ -7356,7 +7409,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal tmux_layout tmux_window_id tmux_pane_id cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7407,6 +7460,11 @@ preserve_relaunch_meta() {
   # default path's meta stays byte-identical (absent backend= means tmux;
   # data/fm-backend-design-d7's P1 compatibility contract).
   [ "$BACKEND" = tmux ] || echo "backend=$BACKEND"
+  if [ -n "$META_TMUX_PANE" ]; then
+    echo "tmux_layout=captain-workers"
+    echo "tmux_window_id=$META_TMUX_WINDOW"
+    echo "tmux_pane_id=$META_TMUX_PANE"
+  fi
   # backend_detect= records which Herdr app signal auto-selected hc, so the
   # task record carries the reason, not just the result. Every other
   # selection (explicit, default, or another detected backend) writes none.

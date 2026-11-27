@@ -115,6 +115,27 @@ The run did not reach `opencode`, `pi`, `pi-signed`, `grok`, `kimi`, or `muse`, 
 
 ## tmux
 
+### Pane layout and unsafe target matching
+
+Verified on 2026-11-27 with tmux 3.7c on Linux under WSL2.
+In a session holding the windows `main` and `fm-10`, a target naming no window or only a prefix behaved as follows:
+
+| Command | Observed result |
+| --- | --- |
+| `capture-pane -p -t ses:fm-gone` | exit 1, `can't find window: fm-gone` |
+| `send-keys -t ses:fm-gone -l x` | exit 1, `can't find window: fm-gone` |
+| `display-message -p -t ses:fm-gone '#{pane_id}\|#{window_name}'` | exit 0, `%0\|main`, the active pane |
+| `display-message -p -t ses:fm-1 '#{pane_id}\|#{window_name}'` | exit 0, `%1\|fm-10`, a prefix match |
+| `send-keys -t ses:fm-1 -l y` | exit 0, typed into `fm-10` |
+| `display-message -p -t <closed pane id> '[#{pane_id}]'` | exit 0, `[]` |
+
+This is why [pane layout identity](../tmux-backend.md#identity) refuses a handle with neither a tagged pane nor an exactly named window.
+The regression against a real private tmux server is:
+
+```sh
+tests/fm-tmux-layout.test.sh
+```
+
 Foreground-process behavior was verified on 2026-07-07 with tmux 3.6a on macOS.
 
 ```sh
