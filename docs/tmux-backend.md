@@ -45,7 +45,8 @@ Verify setup by spawning a small task and confirming its `fm-<id>` window appear
 ## Pane layout (captain-workers)
 
 By default each crew task is a window.
-The `captain-workers` layout makes each ship or scout task a pane instead, which a `tmux -CC` client such as WezTerm or iTerm2 shows as native splits in one tab.
+The `captain-workers` layout makes each ship or scout task a pane instead, so the mate and its workers share one window.
+An ordinary attached tmux client draws all of them; [Limits](#limits) covers `tmux -CC` clients.
 [`configuration.md`](configuration.md#tmux-layout-configtmux-layout) owns the config values.
 It needs tmux 3.1 or later and a primary harness running inside a tmux pane.
 
@@ -91,16 +92,19 @@ tmux list-panes -F '#{pane_id} #{@fm_endpoint} #{pane_left},#{pane_top} #{pane_w
 - A worker pane moved to another session reads as missing.
 - Narrow or short panes truncate harness screens, which can leave busy, composer, or trust-dialog reads unproven, including a mate's read of a secondmate pane that has been split.
 - A remote secondmate's panes are visible only to a client attached to that host's tmux server.
-- Automated tests cover tmux geometry and targeting, not how a `tmux -CC` client draws them.
+- WezTerm in tmux control mode (`tmux -CC`) does not show a pane that another program creates, so the area for a new worker pane stays blank while the worker runs in tmux ([WezTerm issue #6828](https://github.com/wezterm/wezterm/issues/6828)).
+- Attach without `-CC` in WezTerm; the issue reports that reattaching with `tmux -CC attach` also shows existing panes, which Firstmate has not verified.
+- Other `tmux -CC` clients are untested.
+- Automated tests cover tmux geometry and targeting, not how any client draws them.
 
 ### Manual check
 
-1. Enable the layout and start the primary harness inside the terminal's `tmux -CC` session.
-2. Dispatch three workers and confirm one tab, with the mate on the left at full height and three stacked panes on the right.
+1. Enable the layout and start the primary harness inside an ordinary tmux session, without `-CC` in WezTerm.
+2. Dispatch three workers and confirm one window, with the mate on the left at full height and three stacked panes on the right.
 3. Steer the second worker and confirm that only its pane receives the message.
 4. Tear down that worker, close another pane by hand, and confirm the mate's pane is unaffected.
-5. Start a secondmate and confirm that it opens a new tab and that its workers split to its right.
-6. Remove `config/tmux-layout`, dispatch a worker, and confirm that it opens a new tab.
+5. Start a secondmate and confirm that it opens a new window and that its workers split to its right.
+6. Remove `config/tmux-layout`, dispatch a worker, and confirm that it opens a new window.
 
 ## Current behavior and safety
 

@@ -115,6 +115,13 @@ The run did not reach `opencode`, `pi`, `pi-signed`, `grok`, `kimi`, or `muse`, 
 
 ## tmux
 
+### WezTerm control mode does not draw script-created panes
+
+Observed on 2026-11-27 with WezTerm 20261126-084800-c41674ce on Windows and tmux 3.7c under WSL2.
+Under `tmux -CC`, a `captain-workers` spawn narrowed the mate's pane and left the other half of the tab blank, and an ordinary attach showed the worker pane.
+In the WezTerm source for that area, [`mux/src/tmux_commands.rs`](https://github.com/wezterm/wezterm/blob/main/mux/src/tmux_commands.rs) answers `%layout-change` by removing panes that are gone and adds none.
+This is a user observation and a source reading, not an automated regression.
+
 ### Pane layout and unsafe target matching
 
 Verified on 2026-11-27 with tmux 3.7c on Linux under WSL2.
